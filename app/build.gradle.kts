@@ -1,9 +1,9 @@
+import java.util.Properties
+import java.io.FileInputStream
+
 plugins {
     alias(libs.plugins.android.application)
 }
-
-import java.util.Properties
-import java.io.FileInputStream
 
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("local.properties")
@@ -13,11 +13,11 @@ if (keystorePropertiesFile.exists()) {
 }
 
 android {
-    namespace = "com.blissless.oni_extension_template"
+    namespace = "com.blissless.mangaball"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.blissless.oni_extension_template"
+        applicationId = "com.blissless.mangaball"
         minSdk = 26
         targetSdk = 37
         versionCode = 1

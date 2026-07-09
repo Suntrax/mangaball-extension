@@ -1,75 +1,143 @@
-# Oni Extensions
+# MangaBall Extension
 
-Official template repository for creating background scraper extensions for the **Oni** manga client for Android.
+A scraper extension for the [MangaClient](https://github.com/Suntrax/manga-client)
+app that resolves manga chapter page image URLs via **mangaball.net**.
 
-## 📖 How it Works
+## How it works
 
-Oni extensions are headless Android apps (no UI) that run in the background.
-1. Oni scans your phone for apps containing the `com.blissless.mangaclient.EXTENSION_BEACON` receiver.
-2. When you open a chapter, Oni queries the extension's `ContentProvider`, passing the `manga` (English and Romaji name), `anilistId`, and `chapter` (the chapter to fetch).
-3. The extension scrapes its target website and returns a JSON string with the result — typically the image URLs for the requested chapter.
+When MangaClient queries this extension with a manga name and chapter number,
+the extension:
 
-## 🛠️ Creating a New Extension
+1. **Bootstrap session** — GET `https://mangaball.net/` to obtain the
+   `PHPSESSID` cookie and the CSRF token from `<meta name="csrf-token">`.
+2. **Search** — POST `/api/v1/smart-search/search/` with `search_input=<title>`.
+   Picks the top hit and extracts the manga ID from its slug URL
+   (`/title-detail/<slug>-<24-char-hex-id>/`).
+3. **List chapters** — POST `/api/v1/chapter/chapter-listing-by-title-id/`
+   with `title_id=<mangaId>`. Returns all chapters with per-chapter
+   translation list (id, language, group, page count, etc.).
+4. **Find chapter** — Three-pass matcher (exact `number` → case-insensitive
+   translation `name` → numeric equality on `number_float`).
+5. **Pick translation** — Prefers English, falls back to the first available
+   translation.
+6. **Resolve image URLs** — Constructs URLs directly from the listing's
+   metadata using the deterministic CDN pattern, with HTML-parsing fallback:
+   - Try `https://gengar.poke-black-and-white.net/storage/{titleId}/{volume}/{chNum}/{groupId}/{lang}/{translationId}-{page:03d}.jpg`
+   - If 404, retry with `.webp`
+   - If both fail, fetch `/chapter-detail/<translationId>/` and regex-extract image URLs from the server-rendered HTML
 
-1. Click **"Use this template"** at the top of this repository to create a new repo for your extension.
-2. Clone your new repo and open it in Android Studio.
-3. In Android Studio, press `Ctrl+Shift+R` (or `Cmd+Shift+R` on Mac) to open **Replace in Path**.
-   - Search for `com.blissless.oni_extension_template` and replace it with your new package name (e.g., `com.blissless.seadex`).
-   - Search for `TEMPLATE_NAME` and replace it with your extension's display name (e.g., `SeaDex`). This string is also used in the app label (`Oni: TEMPLATE_NAME`) declared in `AndroidManifest.xml`.
-4. Move your Kotlin files into the new package folder structure (e.g., `com/blissless/seadex/`).
-5. Configure release signing. The `release` build type reads keystore credentials from `local.properties` (already git-ignored). Add four keys there:
-   ```properties
-   storeFile=release.jks
-   storePassword=********
-   keyAlias=********
-   keyPassword=********
-   ```
-   `storeFile` is resolved relative to the project root, so the keystore can live anywhere — `release.jks`, `app/release.jks`, etc. Never commit the keystore itself; `*.jks` and `*.keystore` are already in `.gitignore`.
-6. Open `TemplateScraper.kt` (rename it if you like) and implement your scraping logic!
+## Data contract
 
-## 📦 Data Contract
+Query URI (chapter is REQUIRED):
+```
+content://com.blissless.mangaball.provider/scrape?manga=<title>&anilistId=<id>&chapter=<number>
+```
 
-Oni sends three parameters to your `ContentProvider` via the `content://.../scrape` URI's query string:
-- `manga`: The English and Romaji name of the manga (e.g., "Attack on Titan" and "Shingeki no Kyojin").
-- `anilistId`: The Anilist ID (e.g., "137822").
-- `chapter`: The chapter to fetch — a number (`"38"`), decimal (`"1.5"`), version suffix (`"12v2"`), or chapter title (`"Episode 38"`). **Required** for the image-URL format below.
+### Success response
 
-Your scraper must return a JSON string. The reference implementation is [MangaDotNet](https://github.com/Suntrax/mangadotnet-extension), which fetches a single chapter's image URLs:
-
-**Success — single chapter with image URLs**
 ```json
 {
-  "totalChapters": 105,
+  "totalChapters": 5922,
   "chapter": {
-    "number": "38",
-    "title": "Episode 38",
-    "group": "Asura Scans",
+    "number": "353",
+    "title": "Chapter 353: Super Dark Horse",
+    "group": "Tyranitar",
     "images": [
-      "https://example.com/chapters/.../001.webp",
-      "https://example.com/chapters/.../002.webp"
+      "https://gengar.poke-black-and-white.net/storage/6851532d702284f834178115/0/353/mangakatana/en/6a4da798b617755de80cea5f-001.jpg",
+      "https://gengar.poke-black-and-white.net/storage/6851532d702284f834178115/0/353/mangakatana/en/6a4da798b617755de80cea5f-002.jpg",
+      "..."
     ]
   }
 }
 ```
-`totalChapters` is included so the UI can show the available range even when the requested chapter is missing.
 
-If your scraper fails, return an error object:
+### Error responses
+
 ```json
-{
-  "error": "Description of what went wrong."
-}
-```
-When the error is "chapter not found", include `totalChapters` so the UI can tell the user the valid range:
-```json
-{
-  "totalChapters": 105,
-  "error": "Chapter '99' not found. Available range: 1–105."
-}
+{"error": "No manga name provided."}
+{"error": "No chapter provided. This extension requires a chapter number ..."}
+{"totalChapters": 5922, "error": "Chapter '999' not found. Available range: 1–353."}
 ```
 
-## 🏗️ Building
+## Image URL pattern
 
-Extensions are built to be as tiny as possible (target: under 50 KB).
-- Do not add any external dependencies (no OkHttp, no Jsoup, no Gson). Use Android's built-in `HttpURLConnection`, `WebView`, and `org.json`.
-- R8 shrinking rules are stored in `app/src/main/keepRules/rules.keep`.
-- Always build the **Release APK** (`./gradlew assembleRelease`) to ensure R8 shrinks the APK size.
+The CDN URLs are deterministic, so we can construct them without fetching the
+chapter-detail HTML:
+
+```
+https://gengar.poke-black-and-white.net/storage/
+  {titleId}/{volume}/{chapterNum}/{groupId}/{lang}/
+  {translationId}-{page:03d}.{ext}
+```
+
+Where:
+- `titleId` — 24-char hex manga ID (e.g. `6851532d702284f834178115`)
+- `volume` — from the chapter listing's `volume` field (usually `0`)
+- `chapterNum` — `number_float` as an integer (e.g. `353`)
+- `groupId` — translation's `group._id` (e.g. `mangakatana`)
+- `lang` — translation's `language` code (e.g. `en`, `id`, `es`, `es-la`)
+- `translationId` — translation's `id` (24-char hex)
+- `page` — 1 to `pages` (zero-padded to 3 digits)
+- `ext` — `.jpg` (preferred) or `.webp` (fallback)
+
+The CDN requires no authentication and no `Referer` header — image URLs work
+directly in any image viewer or reader app.
+
+## Translation selection
+
+Each chapter has multiple translations (different scanlation groups and
+languages). The extension picks the best translation in this order:
+
+1. The first translation with `language == "en"` (English)
+2. The first available translation (any language)
+
+If you want to extend the extension to support language selection, add a
+`lang` query parameter to the ContentProvider and filter the translations
+list in `pickTranslation()`.
+
+## Why two image-resolution strategies?
+
+The direct URL construction (preferred) is faster — it avoids fetching a
+~350KB HTML page per chapter. But some chapters use `.webp` instead of `.jpg`,
+so we try both extensions and fall back to HTML parsing if neither works.
+The HTML parsing approach is slower but always correct because the page URLs
+are server-rendered in the `<img>` tags.
+
+## Package info
+
+| Field                     | Value                                              |
+| ------------------------- | -------------------------------------------------- |
+| Package                   | `com.blissless.mangaball`                          |
+| Display name              | `MangaClient: MangaBall`                           |
+| ContentProvider authority | `com.blissless.mangaball.provider`                 |
+| Beacon action             | `com.blissless.mangaclient.EXTENSION_BEACON`       |
+
+## Dependencies
+
+None. Uses only Android built-in APIs (`HttpURLConnection`, `org.json`) per
+the extension rules. APK size ~40-50KB.
+
+## Files
+
+```
+app/src/main/
+├── AndroidManifest.xml
+├── java/com/blissless/mangaball/
+│   ├── ExtensionBeaconReceiver.kt   # empty — exists only for discovery
+│   ├── ScraperProvider.kt           # ContentProvider entry point
+│   └── MangaBallScraper.kt          # the actual scraper logic
+└── keepRules/rules.keep             # R8 keep rules
+```
+
+## Comparison with atsumaru-extension
+
+| Aspect                  | Atsumaru (atsu.moe)             | MangaBall (mangaball.net)                     |
+| ----------------------- | ------------------------------- | --------------------------------------------- |
+| Auth                    | None                            | CSRF token + PHPSESSID cookie                 |
+| Search endpoint         | GET `/api/search/manga`         | POST `/api/v1/smart-search/search/`           |
+| Chapter list endpoint   | GET `/api/manga/info`           | POST `/api/v1/chapter/chapter-listing-by-title-id/` |
+| Chapter pages endpoint  | GET `/api/read/chapter` (JSON)  | Constructed URL pattern or HTML parse         |
+| Chapter titles          | "Chapter N" (generic)           | Real titles (e.g. "Chapter 353: Super Dark Horse") |
+| Multiple translations   | No                              | Yes (multiple groups/languages per chapter)   |
+| Image CDN               | atsu.moe/static/pages/          | gengar.poke-black-and-white.net/storage/      |
+| Image CDN auth          | None                            | None                                          |

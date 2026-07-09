@@ -22,5 +22,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "oni-extension-template"
+rootProject.name = "mangaball-extension"
 include(":app")
