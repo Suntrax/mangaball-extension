@@ -20,11 +20,11 @@ the extension:
    translation `name` → numeric equality on `number_float`).
 5. **Pick translation** — Prefers English, falls back to the first available
    translation.
-6. **Resolve image URLs** — Constructs URLs directly from the listing's
-   metadata using the deterministic CDN pattern, with HTML-parsing fallback:
-   - Try `https://gengar.poke-black-and-white.net/storage/{titleId}/{volume}/{chNum}/{groupId}/{lang}/{translationId}-{page:03d}.jpg`
-   - If 404, retry with `.webp`
-   - If both fail, fetch `/chapter-detail/<translationId>/` and regex-extract image URLs from the server-rendered HTML
+6. **Resolve image URLs** — Fetch `/chapter-detail/<translationId>/` HTML
+   and parse the server-rendered `<img>` URLs. The regex matches any host
+   under `.poke-black-and-white.net` or `.red-and-blue.net` (the two CDN
+   host families mangaball uses) and any of `.jpg`/`.jpeg`/`.webp`/`.png`
+   extensions, filtering to `/storage/` paths only (skips cover images).
 
 ## Data contract
 
@@ -59,29 +59,28 @@ content://com.blissless.mangaball.provider/scrape?manga=<title>&anilistId=<id>&c
 {"totalChapters": 5922, "error": "Chapter '999' not found. Available range: 1–353."}
 ```
 
-## Image URL pattern
+## Image URL resolution
 
-The CDN URLs are deterministic, so we can construct them without fetching the
-chapter-detail HTML:
+Mangaball serves chapter page images from multiple CDN hosts:
+- `gengar.poke-black-and-white.net` (older chapters, .jpg)
+- `totodile.red-and-blue.net` (newer chapters, .webp)
+- Possibly other hosts we haven't observed yet
 
+The host is NOT predictable from the chapter-listing metadata — it's only
+discoverable by fetching the chapter-detail HTML page. So we always fetch
+the chapter-detail HTML and regex-extract the image URLs from the
+server-rendered `<img>` tags.
+
+The regex matches any host under the two known CDN families:
 ```
-https://gengar.poke-black-and-white.net/storage/
-  {titleId}/{volume}/{chapterNum}/{groupId}/{lang}/
-  {translationId}-{page:03d}.{ext}
+https://[a-z0-9-]+\.(?:poke-black-and-white|red-and-blue)\.net/storage/[^"'\s]+\.(?:jpg|jpeg|webp|png)
 ```
 
-Where:
-- `titleId` — 24-char hex manga ID (e.g. `6851532d702284f834178115`)
-- `volume` — from the chapter listing's `volume` field (usually `0`)
-- `chapterNum` — `number_float` as an integer (e.g. `353`)
-- `groupId` — translation's `group._id` (e.g. `mangakatana`)
-- `lang` — translation's `language` code (e.g. `en`, `id`, `es`, `es-la`)
-- `translationId` — translation's `id` (24-char hex)
-- `page` — 1 to `pages` (zero-padded to 3 digits)
-- `ext` — `.jpg` (preferred) or `.webp` (fallback)
+If a third CDN family appears in the future, just add it to the
+`(?:poke-black-and-white|red-and-blue)` alternation in the regex.
 
-The CDN requires no authentication and no `Referer` header — image URLs work
-directly in any image viewer or reader app.
+The CDN requires no authentication and no `Referer` header — image URLs
+work directly in any image viewer or reader app.
 
 ## Translation selection
 
@@ -95,13 +94,23 @@ If you want to extend the extension to support language selection, add a
 `lang` query parameter to the ContentProvider and filter the translations
 list in `pickTranslation()`.
 
-## Why two image-resolution strategies?
+## Why fetch HTML for every chapter?
 
-The direct URL construction (preferred) is faster — it avoids fetching a
-~350KB HTML page per chapter. But some chapters use `.webp` instead of `.jpg`,
-so we try both extensions and fall back to HTML parsing if neither works.
-The HTML parsing approach is slower but always correct because the page URLs
-are server-rendered in the `<img>` tags.
+The previous version tried to construct image URLs directly from the
+chapter-listing metadata using a deterministic pattern. That approach was
+unreliable because:
+
+1. **Multiple CDN hosts** — Mangaball uses at least two CDN families
+   (`poke-black-and-white.net` and `red-and-blue.net`) and the host isn't
+   predictable from the listing metadata. Some chapters are on one host,
+   some on the other.
+2. **Mixed file extensions** — Older chapters use `.jpg`, newer ones use
+   `.webp`, and the extension isn't predictable.
+
+The HTML parse approach is slightly slower (~350KB extra fetch per chapter)
+but always correct because the page URLs are server-rendered in the `<img>`
+tags. If you want to speed things up, you could cache the chapter-detail
+HTML in the MangaClient and only re-fetch when the user re-opens the chapter.
 
 ## Package info
 
@@ -136,8 +145,8 @@ app/src/main/
 | Auth                    | None                            | CSRF token + PHPSESSID cookie                 |
 | Search endpoint         | GET `/api/search/manga`         | POST `/api/v1/smart-search/search/`           |
 | Chapter list endpoint   | GET `/api/manga/info`           | POST `/api/v1/chapter/chapter-listing-by-title-id/` |
-| Chapter pages endpoint  | GET `/api/read/chapter` (JSON)  | Constructed URL pattern or HTML parse         |
-| Chapter titles          | "Chapter N" (generic)           | Real titles (e.g. "Chapter 353: Super Dark Horse") |
+| Chapter pages endpoint  | GET `/api/read/chapter` (JSON)  | GET `/chapter-detail/<id>/` (HTML parse)    |
+| Chapter titles          | "Chapter N" (generic)           | Real titles (e.g. "Sonho", "Chapter 353: Super Dark Horse") |
 | Multiple translations   | No                              | Yes (multiple groups/languages per chapter)   |
-| Image CDN               | atsu.moe/static/pages/          | gengar.poke-black-and-white.net/storage/      |
+| Image CDN               | atsu.moe/static/pages/          | Multiple hosts: gengar.poke-black-and-white.net, totodile.red-and-blue.net |
 | Image CDN auth          | None                            | None                                          |

@@ -11,7 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * ContentProvider queried by the Oni app.
+ * ContentProvider queried by the MangaClient app.
  *
  * Query URI (chapter is REQUIRED):
  *   content://com.blissless.mangaball.provider/scrape

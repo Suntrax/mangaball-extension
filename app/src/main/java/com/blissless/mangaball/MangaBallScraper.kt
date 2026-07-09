@@ -9,7 +9,7 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
- * mangaball.net scraper for the Oni manga client.
+ * mangaball.net scraper for the MangaClient manga client.
  *
  * One chapter at a time — the caller MUST specify which chapter to fetch.
  * The extension never returns a chapter list; it always fetches and returns
@@ -27,38 +27,37 @@ import java.net.URLEncoder
  *         group, page count, etc.)
  *
  *   3. Pick the best translation for the requested chapter number
- *      (prefers English, then any language) and either:
- *       a) construct image URLs directly from the listing's metadata, OR
- *       b) GET /chapter-detail/<translationId>/  -> HTML with <img> tags
+ *      (prefers English, then any language), then fetch the chapter-detail
+ *      HTML page and parse the server-rendered <img> URLs.
  *
- * The direct-URL-construction approach (a) is preferred — it avoids a
- * full HTML fetch per chapter. The URL pattern is:
- *   https://gengar.poke-black-and-white.net/storage/
- *     {titleId}/{volume}/{chapterNum}/{groupId}/{lang}/
- *     {translationId}-{page:03d}.jpg
+ * Why fetch HTML instead of constructing URLs directly?
+ *   Mangaball uses MULTIPLE CDN hosts (gengar.poke-black-and-white.net,
+ *   totodile.red-and-blue.net, etc.) and the host isn't predictable from
+ *   the listing metadata. File extensions also vary (.jpg vs .webp).
+ *   The HTML parse approach is slightly slower but always correct.
  *
- * If the constructed URL returns 404 (some chapters use .webp instead of
- * .jpg), we fall back to fetching the chapter-detail HTML and parsing the
- * <img> tags server-side.
+ * The image URL regex matches any host under .poke-black-and-white.net or
+ * .red-and-blue.net (the two CDN host families observed), any of
+ * .jpg/.jpeg/.webp/.png extensions, and only /storage/ paths (skips covers).
  *
  * Response shape (always includes totalChapters so the UI can show the
  * available range even on error):
  *
  *   Success:
- *     { "totalChapters": 5922,
+ *     { "totalChapters": 514,
  *       "chapter": {
- *         "number": "353",
- *         "title": "Chapter 353: Super Dark Horse",
- *         "group": "Tyranitar",
- *         "images": ["https://gengar.../001.jpg", ...]
+ *         "number": "1",
+ *         "title": "Sonho",
+ *         "group": "bato",
+ *         "images": ["https://totodile.red-and-blue.net/storage/.../001.webp", ...]
  *       } }
  *
  *   Error (no manga name):
  *     { "error": "No manga name provided." }
  *
  *   Error (chapter not found — totalChapters still included):
- *     { "totalChapters": 5922,
- *       "error": "Chapter '999' not found. Available range: 1–353." }
+ *     { "totalChapters": 514,
+ *       "error": "Chapter '999' not found. Available range: 0–353." }
  *
  * Chapter key = chapter number (normalized: "1" instead of "1.0").
  */
@@ -70,9 +69,6 @@ object MangaBallScraper {
     private const val UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-
-    /** Image CDN base — no auth or referrer required. */
-    private const val IMG_CDN = "https://gengar.poke-black-and-white.net"
 
     /**
      * @param context    Application context (unused for HTTP; kept for parity).
@@ -264,17 +260,23 @@ object MangaBallScraper {
     /**
      * Resolve the image URLs for a chapter translation.
      *
-     * Strategy:
-     *   1. Try to construct URLs directly from the listing metadata using
-     *      the deterministic pattern. This avoids a full HTML fetch.
-     *      URL: {IMG_CDN}/storage/{titleId}/{volume}/{chNum}/{groupId}/
-     *           {lang}/{translationId}-{page:03d}.jpg
-     *      Verify the first page returns HTTP 200 — if so, generate all
-     *      page URLs from 1..pages.
-     *   2. If the constructed URL returns 404 (some chapters use .webp),
-     *      retry with .webp extension.
-     *   3. If both fail, fall back to fetching the chapter-detail HTML
-     *      and parsing the <img> tags.
+     * Strategy: always fetch the chapter-detail HTML and parse the
+     * server-rendered <img> URLs. We previously tried constructing URLs
+     * directly from the listing metadata using a deterministic CDN pattern,
+     * but that turned out to be unreliable because:
+     *
+     *   - Mangaball uses MULTIPLE CDN hosts (gengar.poke-black-and-white.net,
+     *     totodile.red-and-blue.net, etc.) and the host is not predictable
+     *     from the listing metadata alone.
+     *   - File extensions vary (.jpg, .webp) and aren't predictable.
+     *
+     * The HTML parse approach is slightly slower (~350KB extra fetch per
+     * chapter) but always correct because the page URLs are server-rendered
+     * in the <img> tags.
+     *
+     * The regex matches any host under .poke-black-and-white.net or
+     * .red-and-blue.net (the two CDN host families we've observed) and any
+     * of .jpg/.jpeg/.webp/.png extensions.
      */
     private fun resolveImageUrls(
         session: Session,
@@ -282,72 +284,27 @@ object MangaBallScraper {
         chapter: JSONObject,
         translation: JSONObject,
     ): List<String> {
-        val titleId = mangaId
-        val volume = translation.optInt("volume", 0)
-        val chNum = chapter.optInt("number_float", 0).toInt()
-        val groupId = translation.optJSONObject("group")?.optString("_id", "")
-            ?: translation.optString("group_id", "")
-        val lang = translation.optString("language", "en")
         val translationId = translation.optString("id", "")
-        val pageCount = translation.optInt("pages", 0)
-
-        if (translationId.isBlank() || pageCount <= 0 || groupId.isBlank()) {
-            // Can't construct URLs — fall back to HTML parsing.
-            return fetchImageUrlsFromHtml(translationId)
-        }
-
-        // Try .jpg first
-        val jpgUrls = (1..pageCount).map { page ->
-            "$IMG_CDN/storage/$titleId/$volume/$chNum/$groupId/$lang/" +
-            "$translationId-${"%03d".format(page)}.jpg"
-        }
-        if (verifyUrl(jpgUrls[0])) {
-            return jpgUrls
-        }
-
-        // Try .webp
-        val webpUrls = (1..pageCount).map { page ->
-            "$IMG_CDN/storage/$titleId/$volume/$chNum/$groupId/$lang/" +
-            "$translationId-${"%03d".format(page)}.webp"
-        }
-        if (verifyUrl(webpUrls[0])) {
-            return webpUrls
-        }
-
-        // Fall back to HTML parsing
+        if (translationId.isBlank()) return emptyList()
         return fetchImageUrlsFromHtml(translationId)
-    }
-
-    /** HEAD request to verify a URL exists. */
-    private fun verifyUrl(url: String): Boolean {
-        return try {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "HEAD"
-                connectTimeout = 10_000
-                readTimeout = 10_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", UA)
-                setRequestProperty("Referer", "$BASE/")
-            }
-            try {
-                conn.responseCode in 200..299
-            } finally {
-                conn.disconnect()
-            }
-        } catch (e: Exception) {
-            false
-        }
     }
 
     /**
      * Fetch /chapter-detail/<translationId>/ and parse the page image URLs
      * from the server-rendered HTML.
+     *
+     * Matches any host under the known CDN families:
+     *   - *.poke-black-and-white.net
+     *   - *.red-and-blue.net
+     *
+     * Skips cover images (which are under /covers/, not /storage/).
      */
     private fun fetchImageUrlsFromHtml(translationId: String): List<String> {
         if (translationId.isBlank()) return emptyList()
         val (body, _) = httpGetWithHeaders("$BASE/chapter-detail/$translationId/")
         val pattern = Regex(
-            """https://gengar\.poke-black-and-white\.net/storage/[^"'\s]+\.(?:jpg|webp|png)"""
+            """https://[a-z0-9-]+\.(?:poke-black-and-white|red-and-blue)\.net/storage/[^"'\s]+\.(?:jpg|jpeg|webp|png)""",
+            RegexOption.IGNORE_CASE,
         )
         return pattern.findAll(body).map { it.value }.distinct().toList()
     }
