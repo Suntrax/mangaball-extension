@@ -28,13 +28,62 @@ the extension:
 
 ## Data contract
 
-Query URI (chapter is REQUIRED):
+The extension exposes two `ContentProvider` URI paths:
+
+### Path 1: `chapters` — List all chapters (metadata only)
+
+```
+content://com.blissless.mangaball.provider/chapters?manga=<title>&anilistId=<id>
+```
+
+Called when the user opens the chapter selection screen. Returns the full
+chapter list WITHOUT image URLs (images are fetched on-demand via the `scrape`
+path when the user opens a chapter).
+
+**Success response:**
+```json
+{
+  "totalChapters": 514,
+  "chapters": [
+    {
+      "number": "1",
+      "title": "Sonho",
+      "id": "<translation-id>",
+      "index": 0,
+      "pageCount": 40
+    },
+    {
+      "number": "2",
+      "title": "Chapter 2",
+      "id": "<translation-id>",
+      "index": 1,
+      "pageCount": 38
+    }
+  ]
+}
+```
+
+The `id` field is the translation ID of the best (English-preferred)
+translation for each chapter. This is what the `scrape` path uses to fetch
+images.
+
+**Error responses:**
+```json
+{"error": "No manga name provided."}
+{"error": "No manga found for '<name>'."}
+{"error": "Failed to list chapters: <network error>"}
+```
+
+### Path 2: `scrape` — Fetch a single chapter's image URLs
+
 ```
 content://com.blissless.mangaball.provider/scrape?manga=<title>&anilistId=<id>&chapter=<number>
 ```
 
-### Success response
+Called when the user opens a specific chapter. The `chapter` parameter matches
+the `number` field returned by the `chapters` path. **Required.**
 
+**Success response:**
 ```json
 {
   "totalChapters": 5922,
@@ -51,13 +100,25 @@ content://com.blissless.mangaball.provider/scrape?manga=<title>&anilistId=<id>&c
 }
 ```
 
-### Error responses
-
+**Error responses:**
 ```json
 {"error": "No manga name provided."}
 {"error": "No chapter provided. This extension requires a chapter number ..."}
 {"totalChapters": 5922, "error": "Chapter '999' not found. Available range: 1–353."}
 ```
+
+### How the two paths work together
+
+1. User opens a manga → Oni calls `chapters` → extension returns the full
+   chapter list (metadata only, 2 HTTP calls: search + chapter-listing).
+2. Oni displays the chapter list in the chapter selection screen.
+3. User taps a chapter → Oni calls `scrape` with that chapter's `number` →
+   extension fetches and returns the image URLs (3 HTTP calls: search +
+   chapter-listing + chapter-detail HTML parse).
+4. Oni displays the images in the reader.
+
+This two-step design means the chapter list loads fast (no image fetching),
+and images are only fetched when the user actually opens a chapter.
 
 ## Image URL resolution
 
@@ -133,8 +194,8 @@ app/src/main/
 ├── AndroidManifest.xml
 ├── java/com/blissless/mangaball/
 │   ├── ExtensionBeaconReceiver.kt   # empty — exists only for discovery
-│   ├── ScraperProvider.kt           # ContentProvider entry point
-│   └── MangaBallScraper.kt          # the actual scraper logic
+│   ├── ScraperProvider.kt           # ContentProvider entry point — routes /chapters and /scrape
+│   └── MangaBallScraper.kt          # scraper logic — listChapters() + scrape()
 └── keepRules/rules.keep             # R8 keep rules
 ```
 

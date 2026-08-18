@@ -164,6 +164,90 @@ object MangaBallScraper {
         )
     }
 
+    /**
+     * List all chapters for a manga (metadata only — no image URLs).
+     *
+     * Called when the user opens the chapter selection screen. Performs the
+     * same search + chapter-listing flow as [scrape] but returns the FULL
+     * chapter list instead of a single chapter's images.
+     *
+     * Response shape:
+     *   Success:
+     *     { "totalChapters": 514,
+     *       "chapters": [
+     *         {"number":"1","title":"Sonho","id":"<translation-id>","index":0,"pageCount":40},
+     *         {"number":"2","title":"Chapter 2","id":"...","index":1,"pageCount":38},
+     *         ...
+     *       ] }
+     *
+     *   Error (no manga name):
+     *     { "error": "No manga name provided." }
+     *
+     *   Error (manga not found):
+     *     { "error": "No manga found for '...'." }
+     *
+     * The `id` field is the translation ID of the best (English-preferred)
+     * translation for each chapter. This is what [scrape] uses to fetch images.
+     *
+     * @param context    Application context (unused for HTTP; kept for parity).
+     * @param mangaName  Manga title to search for.
+     * @param anilistId  AniList ID (unused by mangaball.net, but available).
+     * @return A Map serializable to JSON. See class KDoc for shapes.
+     */
+    fun listChapters(
+        context: Context,
+        mangaName: String?,
+        anilistId: String?
+    ): Any {
+        if (mangaName.isNullOrBlank()) {
+            return mapOf("error" to "No manga name provided.")
+        }
+
+        // 1. Bootstrap a session — fetch any HTML page to get the CSRF token
+        //    and the PHPSESSID cookie.
+        val session = try {
+            bootstrapSession()
+        } catch (e: Exception) {
+            return mapOf("error" to "Failed to bootstrap session: ${e.message}")
+        }
+
+        // 2. Search for the manga.
+        val mangaId = try {
+            searchManga(session, mangaName)
+        } catch (e: Exception) {
+            return mapOf("error" to "Search failed: ${e.message}")
+        } ?: return mapOf("error" to "No manga found for '$mangaName'.")
+
+        // 3. List chapters (metadata only).
+        val chapters = try {
+            listChapters(session, mangaId)
+        } catch (e: Exception) {
+            return mapOf("error" to "Failed to list chapters: ${e.message}")
+        }
+        val totalChapters = chapters.length()
+
+        // 4. Build a clean chapter list with normalized fields.
+        //    For each chapter, pick the best translation (English-preferred)
+        //    and use its ID so [scrape] can fetch images directly.
+        val chapterList = mutableListOf<Map<String, Any?>>()
+        for (i in 0 until chapters.length()) {
+            val ch = chapters.optJSONObject(i) ?: continue
+            val translation = pickTranslation(ch)
+            chapterList.add(mapOf(
+                "number" to normalizeChapterNumber(ch),
+                "title" to (translation?.optString("name", "") ?: ""),
+                "id" to (translation?.optString("id", "") ?: ""),
+                "index" to i,
+                "pageCount" to (translation?.optInt("page_count", 0) ?: 0)
+            ))
+        }
+
+        return mapOf(
+            "totalChapters" to totalChapters,
+            "chapters" to chapterList
+        )
+    }
+
     // ---------- Session bootstrap ----------
 
     /** Holds the session cookie + CSRF token needed for all POST requests. */
