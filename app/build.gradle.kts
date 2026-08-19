@@ -13,7 +13,7 @@ if (keystorePropertiesFile.exists()) {
 }
 
 android {
-    namespace = "com.blissless.mangaball.manga"
+    namespace = "com.blissless.mangaball"
     compileSdk = 37
 
     defaultConfig {
